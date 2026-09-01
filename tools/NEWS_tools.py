@@ -1246,7 +1246,7 @@ async def get_latest_news_from_source(
             groq_api_key = tool_specific_values["GROQ_API_KEY"]
             chat = ChatGroq(
                 groq_api_key=groq_api_key,
-                model="llama-3.1-8b-instant",
+                model="openai/gpt-oss-120b",
                 temperature=0,
             )
             
@@ -2015,8 +2015,7 @@ You should return json according to the following schema, including all fields:
         # Make API call using instructor for automatic parsing and validation
         try:
             validated_response = await client.chat.completions.create(
-                model="llama-3.3-70b-versatile",  # More reliable model for structured output
-                # model="llama-3.1-8b-instant", # faster and cheaper than the 70b model, but not as reliable for structured output
+                model="openai/gpt-oss-120b",
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}

@@ -4,7 +4,7 @@
 
 # LangChain ecosystem - ALREADY IN OPENWEBUI CONTAINER:
 langchain==1.2.0
-langchain-core==1.2.4
+langchain-core>=1.5.0  # 1.5.0+ exports model_json_schema helper needed by tools/messages
 langchain-mistralai==1.1.1  # Actually IS in container
 langchain-community>=0.3.10
 langgraph==1.0.5

@@ -15,6 +15,7 @@ import json
 from datetime import datetime
 from fake_useragent import UserAgent
 import random
+import subprocess
 
 # Import standardized functions from RULAC_tools
 from tools.RULAC_tools import (
@@ -40,36 +41,26 @@ ua = UserAgent()
 # Global logging control flag
 LOGGING_ENABLED = False
 
-# Common headers that we'll rotate through
-COMMON_HEADERS = [
-    {
-        "Accept": "application/json",
-        "Accept-Encoding": "gzip",
-        "X-Subscription-Token": tool_specific_values["BRAVE_SEARCH_API_KEY"]
-    }
-]
-
 def set_brave_api_key(api_key: str):
     """
     Set Brave API key dynamically from the pipeline's Valves system.
-    Updates both the global config and headers.
     
     Args:
         api_key: Brave Search API key
     """
-    global COMMON_HEADERS
     tool_specific_values["BRAVE_SEARCH_API_KEY"] = api_key
-    COMMON_HEADERS = [
-        {
-            "Accept": "application/json",
-            "Accept-Encoding": "gzip",
-            "X-Subscription-Token": api_key
-        }
-    ]
+
+def get_brave_headers() -> Dict[str, str]:
+    """Return headers suitable for the Brave Search API."""
+    return {
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip",
+        "X-Subscription-Token": tool_specific_values["BRAVE_SEARCH_API_KEY"],
+    }
 
 def get_request_headers(custom_headers: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """
-    Generate headers for HTTP requests, optionally merging with custom headers.
+    Generate browser-like headers for scraping web pages.
     
     Args:
         custom_headers: Optional dictionary of custom headers to merge with defaults
@@ -77,17 +68,23 @@ def get_request_headers(custom_headers: Optional[Dict[str, str]] = None) -> Dict
     Returns:
         Dictionary of headers to use for the request
     """
-    # Get a random user agent
     user_agent = ua.random
     logger.debug(f"Generated User-Agent: {user_agent}")
     
-    # Get a random set of common headers
-    base_headers = random.choice(COMMON_HEADERS).copy()
+    base_headers = {
+        "User-Agent": user_agent,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Accept-Encoding": "gzip, deflate, br",
+        "Connection": "keep-alive",
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+        "Sec-Fetch-User": "?1",
+        "Cache-Control": "max-age=0",
+    }
     
-    # Add the random user agent
-    base_headers["User-Agent"] = user_agent
-    
-    # Merge with custom headers if provided
     if custom_headers:
         base_headers.update(custom_headers)
     
@@ -168,15 +165,31 @@ async def async_scrape_hrw_report(urls: List[str]) -> List[Dict[str, Any]]:
         try:
             logger.debug(f"Scraping URL: {url}")
                 
-            # Generate headers for this request
-            headers = get_request_headers()
-                
-            # Fetch the page content
-            response = requests.get(url, headers=headers, timeout=120)
-            response.raise_for_status()
+            # Use curl to fetch the page -- Python requests is blocked by
+            # Fastly/Varnish TLS fingerprinting on hrw.org.
+            user_agent = ua.random
+            result = subprocess.run(
+                [
+                    "curl", "-sS",
+                    "-A", user_agent,
+                    "-H", "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "-H", "Accept-Language: en-US,en;q=0.9",
+                    "--compressed",
+                    "--max-time", "120",
+                    url,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"curl failed (exit {result.returncode}): {result.stderr.strip()}")
+            
+            html_text = result.stdout
+            if not html_text or len(html_text) < 500:
+                raise RuntimeError(f"Empty or suspiciously short response ({len(html_text)} chars) from {url}")
             
             # Parse the HTML
-            soup = BeautifulSoup(response.text, "html.parser")
+            soup = BeautifulSoup(html_text, "html.parser")
             
             # Extract article modification date from meta tags
             article_date = None
@@ -332,8 +345,7 @@ async def get_search_results(query: str, number_of_results: int = 1) -> List[Dic
             "freshness": "2023-07-27to2025-03-28"  # Filter for reports from 2023 to 2025
         }
         
-        # Generate headers for this request
-        headers = get_request_headers()
+        headers = get_brave_headers()
         
         # Send the request to the Brave Search API
         resp = requests.get(

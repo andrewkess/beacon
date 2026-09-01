@@ -3,7 +3,7 @@ id: argosdefaultmodel
 name: Argos
 type: pipe
 description: Argos is an AI assistant specialized in armed conflict analysis, human rights and international humanitarian law.
-requirements: coloredlogs==15.0.1, aiolimiter, instructor, rich, openai, mistralai, beautifulsoup4==4.12.3, langchain-mistralai>=0.2.6, langchain-groq==1.1.1, langchain-neo4j==0.6.0, langchain-ollama==1.0.1, neo4j==5.28.2, neo4j-graphrag==1.11.0
+requirements: coloredlogs==15.0.1, aiolimiter, instructor, rich, openai, mistralai==1.10.0, beautifulsoup4==4.12.3, langchain-core>=1.5.0, langchain-mistralai==1.1.1, langchain-groq==1.1.1, langchain-neo4j==0.6.0, langchain-ollama==1.0.1, neo4j==5.28.2, neo4j-graphrag==1.11.0
 """
 from typing import AsyncGenerator
 from typing import Any, Awaitable, Callable
@@ -28,7 +28,6 @@ from langchain_core.messages import (
     ToolMessage,
     BaseMessageChunk
 )
-from langchain_core.messages.utils import convert_to_openai_messages
 from langchain_mistralai import ChatMistralAI
 # from langchain_ollama import ChatOllama
 # from langchain_mistralai.agents import Agents
@@ -279,15 +278,20 @@ def generate_title(body: dict, groq_api_key: str = None) -> str:
             
         # Format messages for the LLM
         completion = chat_client.chat.completions.create(
-            model="llama-3.1-8b-instant",
+            model="openai/gpt-oss-20b",
             messages=[{"role": "user", "content": messages[0].get("content", "")}],
             temperature=0.1,
-            max_tokens=100,  # Keep it concise
+            max_completion_tokens=500,
+            reasoning_effort="low",
+            include_reasoning=False,
             stream=False
         )
         
         # Extract the title from the response
-        response = completion.choices[0].message.content.strip()
+        response = (completion.choices[0].message.content or "").strip()
+        if not response:
+            logger.warning("Title generation returned an empty response")
+            return json.dumps({"title": "New Chat"})
         
         # Try to parse as JSON if it's already in JSON format
         try:
@@ -363,7 +367,7 @@ Suggest 3-5 relevant follow-up questions or prompts that the user might naturall
 - Only suggest follow-ups that make sense given the chat content and do not repeat what was already covered.
 - Focus on human rights, conflicts, international law, and related topics.
 - Use English language.
-- Response must be a JSON array of strings, no extra text or formatting.
+- Response must be a JSON object containing a "follow_ups" array of strings, with no extra text or formatting.
 
 ### Output:
 JSON format: {{"follow_ups": ["Question 1?", "Question 2?", "Question 3?"]}}
@@ -373,10 +377,13 @@ JSON format: {{"follow_ups": ["Question 1?", "Question 2?", "Question 3?"]}}
 
         # Format messages for the LLM
         completion = chat_client.chat.completions.create(
-            model="llama-3.1-8b-instant",
+            model="openai/gpt-oss-20b",
             messages=[{"role": "user", "content": follow_up_prompt}],
             temperature=0.3,
-            max_tokens=200,
+            max_completion_tokens=1000,
+            reasoning_effort="low",
+            include_reasoning=False,
+            response_format={"type": "json_object"},
             stream=False
         )
         
@@ -502,7 +509,7 @@ class Pipe:
         # 1. General LLM
         self.general_model = ChatGroq(
             groq_api_key=self.valves.groq_api_key,
-            model="llama-3.3-70b-versatile",
+            model="openai/gpt-oss-120b",
             temperature=0,
             streaming=True
         )
@@ -516,7 +523,7 @@ class Pipe:
             groq_api_key=self.valves.groq_api_key,
             model=self.tool_model_name,
             temperature=self.tool_temperature,
-            reasoning_format="parsed"
+            # reasoning_format="raw"
         )
         
         # Bind tools to the regular LangChain tool model
@@ -570,7 +577,7 @@ class Pipe:
             self.mock_event_emitter = self.create_mock_event_emitter()
         
         # // Initialize LLM configurations (clients will be initialized lazily when needed) //
-        self.tool_model_name = "qwen/qwen3-32b"
+        self.tool_model_name = "openai/gpt-oss-120b"
         self.tool_temperature = 0.6
         
         # Initialize clients as None - they'll be created when first needed
@@ -2053,8 +2060,8 @@ Return only valid JSON without any other text. Be concise.
             last_user_message = "Please provide information about the current international conflicts."
         
         # STEP 3: Choose the correct prompt template based on the model
-        # model_name = "deepseek-r1-distill-qwen-32b" #has now been deprecated and replaced with qwen/qwen3-32b
-        model_name = "qwen/qwen3-32b"
+        # model_name = "deepseek-r1-distill-qwen-32b" #has now been deprecated and replaced with openai/gpt-oss-120b
+        model_name = "openai/gpt-oss-120b"
 
 
         
@@ -2113,7 +2120,7 @@ Return only valid JSON without any other text. Be concise.
             "top_p": 0.95,
             "stream": True,
             # "reasoning_format": "raw", #this is the default for deepseek
-            "reasoning_format": "parsed", #this is the default for qwen/qwen3-32b
+            # "reasoning_format": "raw", #this is the default for openai/gpt-oss-120b
             "message_count": len(final_messages),
             "prompt_tokens_estimate": sum(len(m.get("content", "")) for m in final_messages) // 4
         }
@@ -2137,7 +2144,7 @@ Return only valid JSON without any other text. Be concise.
                     max_completion_tokens=4096,
                     top_p=0.95,
                     stream=True,
-                    reasoning_format="raw"
+                    # reasoning_format="raw"
                 )
                 
                 # Process streaming chunks and yield to caller
@@ -2206,7 +2213,7 @@ Return only valid JSON without any other text. Be concise.
                     
                     # Try alternative model if available and we're on the last retry
                     if retry_count == max_retries:
-                        alt_model = "llama-3.1-8b-instant"
+                        alt_model = "openai/gpt-oss-20b"
                         logger.info(f"Trying alternative model: {alt_model}")
                         yield f"\n[Switching to alternative model due to service issues...]\n"
                         
