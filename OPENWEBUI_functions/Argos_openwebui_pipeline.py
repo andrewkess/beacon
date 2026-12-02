@@ -56,8 +56,6 @@ if not hasattr(_tracer_context, "_get_tracer_project"):
 
 from typing import AsyncGenerator
 from typing import Any, Awaitable, Callable
-from langchain_groq import ChatGroq
-from groq import Groq
 from langchain_core.prompts import PromptTemplate
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
@@ -89,6 +87,15 @@ from rich.table import Table
 import os
 from mistralai import Mistral
 from openai import OpenAI
+from instructor import from_openai
+
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_FAST_MODEL = "deepseek-flash"
+DEEPSEEK_MAIN_MODEL = "deepseek-v4-pro"
+
+def make_deepseek_client(api_key: str) -> OpenAI:
+    """OpenAI-compatible client for the DeepSeek API."""
+    return OpenAI(api_key=api_key, base_url=DEEPSEEK_BASE_URL)
 from typing import List, Dict, Optional, Union
 from typing import Generator, Iterator
 from typing import AsyncGenerator
@@ -98,7 +105,6 @@ from zoneinfo import ZoneInfo
 from urllib.parse import urlparse, urljoin
 import time
 import instructor
-from instructor import from_groq
 
 # Load Beacon public code files either in mounted volume (when running normally) or just from local files (when running tests)
 if os.path.exists("/app/backend/beacon_code"):
@@ -298,27 +304,26 @@ def load_template_from_path(file_path: str) -> str:
     with open(file_path, "r", encoding="utf-8") as file:
         return file.read()
 
-def generate_title(body: dict, groq_api_key: str = None) -> str:
+def generate_title(body: dict, deepseek_api_key: str = None) -> str:
     """
-    Generate a concise title using Groq LLM based on the user's query.
+    Generate a concise title using DeepSeek based on the user's query.
     
     Args:
         body: Request body containing messages
-        groq_api_key: Optional Groq API key. If not provided, uses environment variable.
+        deepseek_api_key: Optional DeepSeek API key. If not provided, uses environment variable.
     
     Returns:
         JSON string with the generated title
     """
     try:
         # Get API key from parameter or environment variable
-        api_key = groq_api_key or os.getenv("GROQ_API_KEY", "")
+        api_key = deepseek_api_key or os.getenv("DEEPSEEK_API_KEY", "")
         
         if not api_key:
-            logger.warning("No Groq API key available for title generation")
+            logger.warning("No DeepSeek API key available for title generation")
             return json.dumps({"title": "New Chat"})
         
-        # Initialize Groq client
-        chat_client = Groq(api_key=api_key)
+        chat_client = make_deepseek_client(api_key)
         
         # Get the user's message
         messages = body.get("messages", [])
@@ -327,12 +332,11 @@ def generate_title(body: dict, groq_api_key: str = None) -> str:
             
         # Format messages for the LLM
         completion = chat_client.chat.completions.create(
-            model="openai/gpt-oss-20b",
+            model=DEEPSEEK_FAST_MODEL,
             messages=[{"role": "user", "content": messages[0].get("content", "")}],
             temperature=0.1,
-            max_completion_tokens=500,
-            reasoning_effort="low",
-            include_reasoning=False,
+            max_tokens=500,
+            extra_body={"thinking": {"type": "disabled"}},
             stream=False
         )
         
@@ -362,23 +366,23 @@ def generate_title(body: dict, groq_api_key: str = None) -> str:
         logger.error(f"Error generating title: {e}")
         return json.dumps({"title": "New Chat"})
 
-def generate_follow_up(body: dict, groq_api_key: str = None) -> str:
+def generate_follow_up(body: dict, deepseek_api_key: str = None) -> str:
     """
-    Generate follow-up questions using Groq LLM based on the conversation.
+    Generate follow-up questions using DeepSeek based on the conversation.
     
     Args:
         body: Request body containing messages
-        groq_api_key: Optional Groq API key. If not provided, uses environment variable.
+        deepseek_api_key: Optional DeepSeek API key. If not provided, uses environment variable.
     
     Returns:
         JSON string with the generated follow-up questions
     """
     try:
         # Get API key from parameter or environment variable
-        api_key = groq_api_key or os.getenv("GROQ_API_KEY", "")
+        api_key = deepseek_api_key or os.getenv("DEEPSEEK_API_KEY", "")
         
         if not api_key:
-            logger.warning("No Groq API key available for follow-up generation")
+            logger.warning("No DeepSeek API key available for follow-up generation")
             # Return default questions in the correct format
             return json.dumps({"follow_ups": [
                 "What are the latest developments in this situation?",
@@ -386,8 +390,7 @@ def generate_follow_up(body: dict, groq_api_key: str = None) -> str:
                 "What human rights concerns are involved?"
             ]})
         
-        # Initialize Groq client
-        chat_client = Groq(api_key=api_key)
+        chat_client = make_deepseek_client(api_key)
         
         # Get the conversation messages
         messages = body.get("messages", [])
@@ -426,12 +429,11 @@ JSON format: {{"follow_ups": ["Question 1?", "Question 2?", "Question 3?"]}}
 
         # Format messages for the LLM
         completion = chat_client.chat.completions.create(
-            model="openai/gpt-oss-20b",
+            model=DEEPSEEK_FAST_MODEL,
             messages=[{"role": "user", "content": follow_up_prompt}],
             temperature=0.3,
-            max_completion_tokens=1000,
-            reasoning_effort="low",
-            include_reasoning=False,
+            max_tokens=1000,
+            extra_body={"thinking": {"type": "disabled"}},
             response_format={"type": "json_object"},
             stream=False
         )
@@ -549,34 +551,14 @@ class Pipe:
         Initialize LLM clients with API keys from Valves.
         This is called lazily when API keys are available.
         """
-        if not self.valves.groq_api_key:
-            logger.warning("Cannot initialize LLM clients: groq_api_key is not set")
+        if not self.valves.deepseek_api_key:
+            logger.warning("Cannot initialize LLM clients: deepseek_api_key is not set")
             return
             
         logger.debug("Initializing LLM clients with API keys from Valves")
         
-        # 1. General LLM
-        self.general_model = ChatGroq(
-            groq_api_key=self.valves.groq_api_key,
-            model="openai/gpt-oss-120b",
-            temperature=0,
-            streaming=True
-        )
-
-        # 2. Tool-Use LLM - Initialize the Groq client with instructor for structured output
-        groq_client = Groq(api_key=self.valves.groq_api_key)
-        self.structured_client = from_groq(groq_client, mode=instructor.Mode.JSON)
-        
-        # Keep the regular tool model for backward compatibility
-        self.tool_model = ChatGroq(
-            groq_api_key=self.valves.groq_api_key,
-            model=self.tool_model_name,
-            temperature=self.tool_temperature,
-            # reasoning_format="raw"
-        )
-        
-        # Bind tools to the regular LangChain tool model
-        self.tool_model_with_tools = self.tool_model.bind_tools(self.tools)
+        self.llm_client = make_deepseek_client(self.valves.deepseek_api_key)
+        self.structured_client = from_openai(self.llm_client, mode=instructor.Mode.JSON)
         
         # Set flag to indicate clients are initialized
         self._clients_initialized = True
@@ -600,16 +582,15 @@ class Pipe:
         # Debug: Print what the Valves actually received
         if local_testing:
             print(f"\n🔍 DEBUG: Valves initialized with:")
-            print(f"  - groq_api_key length: {len(self.valves.groq_api_key)}")
-            if self.valves.groq_api_key:
-                print(f"  - groq_api_key preview: {self.valves.groq_api_key[:8]}...{self.valves.groq_api_key[-8:]}")
-                # Check if it matches what we loaded
-                env_key = os.getenv("GROQ_API_KEY", "")
-                if self.valves.groq_api_key == env_key:
+            print(f"  - deepseek_api_key length: {len(self.valves.deepseek_api_key)}")
+            if self.valves.deepseek_api_key:
+                print(f"  - deepseek_api_key preview: {self.valves.deepseek_api_key[:8]}...{self.valves.deepseek_api_key[-8:]}")
+                env_key = os.getenv("DEEPSEEK_API_KEY", "")
+                if self.valves.deepseek_api_key == env_key:
                     print(f"  - ✓ Matches environment variable")
                 else:
                     print(f"  - ✗ WARNING: Does NOT match environment variable!")
-                    print(f"  - Env key length: {len(env_key)}, Valve key length: {len(self.valves.groq_api_key)}")
+                    print(f"  - Env key length: {len(env_key)}, Valve key length: {len(self.valves.deepseek_api_key)}")
             print()
         
         self.global_unique_citations_retreived = set()
@@ -626,7 +607,7 @@ class Pipe:
             self.mock_event_emitter = self.create_mock_event_emitter()
         
         # // Initialize LLM configurations (clients will be initialized lazily when needed) //
-        self.tool_model_name = "openai/gpt-oss-120b"
+        self.tool_model_name = DEEPSEEK_MAIN_MODEL
         self.tool_temperature = 0.6
         
         # Initialize clients as None - they'll be created when first needed
@@ -636,7 +617,7 @@ class Pipe:
         self.tool_model = None
         self.tool_model_with_tools = None
         
-        # Define tools for both regular ChatGroq and instructor
+        # Define tools available to the tool-selection model
         self.tools = [
             # RULAC tools
             get_armed_conflict_data_by_country,
@@ -672,7 +653,7 @@ class Pipe:
         }
         
         # If we have API keys available (local testing), initialize now
-        if self.valves.groq_api_key:
+        if self.valves.deepseek_api_key:
             self._initialize_llm_clients()
             # Configure API keys in tool modules from Valves
             self._configure_tool_api_keys()
@@ -692,16 +673,14 @@ class Pipe:
                     "Please configure this in the pipeline Valves settings."
                 )
             
-            # Import and configure NEWS tools with dedicated news Groq key
+            # Import and configure NEWS tools with the DeepSeek key
             from tools import NEWS_tools
-            # Use dedicated news key if available, otherwise fall back to main key
-            news_groq_key = self.valves.groq_api_key_news or self.valves.groq_api_key
-            if news_groq_key and self.valves.brave_search_api_key:
+            if self.valves.deepseek_api_key and self.valves.brave_search_api_key:
                 NEWS_tools.set_api_keys(
-                    groq_api_key=news_groq_key,
+                    deepseek_api_key=self.valves.deepseek_api_key,
                     brave_api_key=self.valves.brave_search_api_key
                 )
-                logger.debug("Configured API keys for NEWS_tools (using dedicated news key)")
+                logger.debug("Configured API keys for NEWS_tools")
             elif not self.valves.brave_search_api_key:
                 logger.warning("Skipping NEWS_tools configuration: brave_search_api_key missing")
             
@@ -851,7 +830,7 @@ class Pipe:
 
         # Lazy initialization: ensure LLM clients are initialized before use
         # This is needed for OpenWebUI where Valves are configured after __init__
-        if not self._clients_initialized and self.valves.groq_api_key:
+        if not self._clients_initialized and self.valves.deepseek_api_key:
             logger.info("Initializing LLM clients on first pipe execution")
             self._initialize_llm_clients()
             self._configure_tool_api_keys()
@@ -866,7 +845,7 @@ class Pipe:
         elif not self._clients_initialized:
             error_msg = (
                 "❌ API keys not configured. Please set your API keys in the pipeline Valves settings:\n"
-                "Required: groq_api_key, brave_search_api_key"
+                "Required: deepseek_api_key, brave_search_api_key"
             )
             logger.error(error_msg)
             return error_msg
@@ -885,7 +864,7 @@ class Pipe:
             if logger.isEnabledFor(logging.INFO):
                 print("Title Generation Method detected: Using task")
             # call the generate_title function with API key from Valves
-            title = generate_title(body, groq_api_key=self.valves.groq_api_key)
+            title = generate_title(body, deepseek_api_key=self.valves.deepseek_api_key)
             if logger.isEnabledFor(logging.INFO):
                 print(f"\nGenerated Title: {title}")
             # return the title and exit the pipeline immediately
@@ -896,7 +875,7 @@ class Pipe:
             if logger.isEnabledFor(logging.INFO):
                 print("Follow-up Generation Method detected: Using task")
             # call the generate_follow_up function with API key from Valves
-            follow_up = generate_follow_up(body, groq_api_key=self.valves.groq_api_key)
+            follow_up = generate_follow_up(body, deepseek_api_key=self.valves.deepseek_api_key)
             if logger.isEnabledFor(logging.INFO):
                 print(f"\nGenerated Follow-up: {follow_up}")
             # return the follow-up questions and exit the pipeline immediately
@@ -1318,8 +1297,7 @@ Examples of proper tool calls:
 Return only valid JSON without any other text. Be concise.
 """
 
-        # Create messages for the API call - we'll use the raw Groq client instead of instructor for debugging
-        # reasoning models, like groq qwen, expect a user message, not a system message
+        # Create messages for the API call. Tool selection is JSON, so thinking is disabled.
         structured_messages = [
             {"role": "user", "content": prompt_content}
         ]
@@ -1329,7 +1307,7 @@ Return only valid JSON without any other text. Be concise.
             log_final_messages(structured_messages, "Structured Prompt for Tool Selection")
 
         try:
-            # Get tool selection decisions from the LLM using direct Groq client instead of instructor
+            # Get tool selection decisions from the LLM using the DeepSeek client
             model_name = self.tool_model_name
             log_api_request("Tool Model", model_name, {
                 "message_count": len(structured_messages),
@@ -1339,8 +1317,7 @@ Return only valid JSON without any other text. Be concise.
             start_time = time.time()
             logger.info(f"Invoking Tool Selection LLM ({model_name})")
             
-            # Initialize raw Groq client for debugging
-            direct_client = Groq(api_key=self.valves.groq_api_key)
+            direct_client = make_deepseek_client(self.valves.deepseek_api_key)
             
             # Add retry logic for 503 errors
             max_retries = 3
@@ -1349,8 +1326,7 @@ Return only valid JSON without any other text. Be concise.
             
             while retry_count <= max_retries:
                 try:
-                    # Debug: Try with direct Groq client first
-                    logger.debug("Using direct Groq client for debugging")
+                    logger.debug("Using DeepSeek client for tool selection")
                     
                     # Add retry logic for 503 errors
                     max_retries = 3
@@ -1363,6 +1339,7 @@ Return only valid JSON without any other text. Be concise.
                                 model=model_name,
                                 messages=structured_messages,
                                 temperature=self.tool_temperature,
+                                extra_body={"thinking": {"type": "disabled"}},
                                 response_format={"type": "json_object"}
                             )
                             
@@ -1376,7 +1353,7 @@ Return only valid JSON without any other text. Be concise.
                             if logger.getEffectiveLevel() == logging.DEBUG:
                                 console.print(Panel(
                                     Pretty(completion.model_dump()),
-                                    title="Debug: Raw Groq API Response",
+                                    title="Debug: Raw DeepSeek API Response",
                                     border_style="magenta",
                                     expand=False
                                 ))
@@ -2109,8 +2086,7 @@ Return only valid JSON without any other text. Be concise.
             last_user_message = "Please provide information about the current international conflicts."
         
         # STEP 3: Choose the correct prompt template based on the model
-        # model_name = "deepseek-r1-distill-qwen-32b" #has now been deprecated and replaced with openai/gpt-oss-120b
-        model_name = "openai/gpt-oss-120b"
+        model_name = DEEPSEEK_MAIN_MODEL
 
 
         
@@ -2157,7 +2133,7 @@ Return only valid JSON without any other text. Be concise.
         # log_final_messages(final_messages, "Research Agent Complete Messages")
         
         # STEP 5: Set up the LLM client for generating the final response
-        chat_client = Groq(api_key=self.valves.groq_api_key)
+        chat_client = make_deepseek_client(self.valves.deepseek_api_key)
         logger.debug("Starting final tool use LLM response synchronous streaming...")
 
         # STEP 6: Set up the LLM client for generating and streaming the final response
@@ -2165,16 +2141,14 @@ Return only valid JSON without any other text. Be concise.
         api_params = {
             "model": model_name,
             "temperature": 0.6,
-            "max_completion_tokens": 4096,
+            "max_tokens": 4096,
             "top_p": 0.95,
             "stream": True,
-            # "reasoning_format": "raw", #this is the default for deepseek
-            # "reasoning_format": "raw", #this is the default for openai/gpt-oss-120b
             "message_count": len(final_messages),
             "prompt_tokens_estimate": sum(len(m.get("content", "")) for m in final_messages) // 4
         }
         
-        log_api_request("Groq", model_name, api_params)
+        log_api_request("DeepSeek", model_name, api_params)
 
         # STEP 6: Stream the final response from the LLM with improved error handling and retries
         max_retries = 3
@@ -2184,16 +2158,15 @@ Return only valid JSON without any other text. Be concise.
         while retry_count <= max_retries:
             try:
                 start_time = time.time()
-                logger.info(f"Invoking Groq LLM ({model_name}) - Attempt {retry_count + 1}/{max_retries + 1}")
+                logger.info(f"Invoking DeepSeek LLM ({model_name}) - Attempt {retry_count + 1}/{max_retries + 1}")
                 
                 completion = chat_client.chat.completions.create(
                     model=model_name,
                     messages=final_messages,
                     temperature=0.6,
-                    max_completion_tokens=4096,
+                    max_tokens=4096,
                     top_p=0.95,
                     stream=True,
-                    # reasoning_format="raw"
                 )
                 
                 # Process streaming chunks and yield to caller
@@ -2222,7 +2195,7 @@ Return only valid JSON without any other text. Be concise.
                 
                 # Log successful completion metrics
                 completion_time = time.time() - start_time
-                log_api_response_time("Groq", model_name, start_time)
+                log_api_response_time("DeepSeek", model_name, start_time)
                 logger.info(f"Finished streaming: processed {chunk_count} chunks in {completion_time:.2f}s")
                 
                 # Successful completion, break out of retry loop
@@ -2230,7 +2203,7 @@ Return only valid JSON without any other text. Be concise.
                 
             except Exception as e:
                 retry_count += 1
-                log_api_response_time("Groq", model_name, start_time, status="error")
+                log_api_response_time("DeepSeek", model_name, start_time, status="error")
                 
                 # Enhanced error reporting
                 error_type = type(e).__name__
@@ -2262,12 +2235,12 @@ Return only valid JSON without any other text. Be concise.
                     
                     # Try alternative model if available and we're on the last retry
                     if retry_count == max_retries:
-                        alt_model = "openai/gpt-oss-20b"
+                        alt_model = DEEPSEEK_FAST_MODEL
                         logger.info(f"Trying alternative model: {alt_model}")
                         yield f"\n[Switching to alternative model due to service issues...]\n"
                         
                         try:
-                            log_api_request("Groq", alt_model)
+                            log_api_request("DeepSeek", alt_model)
                             alt_start_time = time.time()
                             
                             alt_completion = chat_client.chat.completions.create(
@@ -2281,11 +2254,11 @@ Return only valid JSON without any other text. Be concise.
                                 if chunk.choices[0].delta.content:
                                     yield chunk.choices[0].delta.content
                             
-                            log_api_response_time("Groq", alt_model, alt_start_time)
+                            log_api_response_time("DeepSeek", alt_model, alt_start_time)
                             break
                             
                         except Exception as alt_e:
-                            log_api_response_time("Groq", alt_model, alt_start_time, "error")
+                            log_api_response_time("DeepSeek", alt_model, alt_start_time, "error")
                             logger.error(f"Alternative model also failed: {alt_e}")
                 else:
                     # If all retries failed, yield a helpful error message
@@ -2349,21 +2322,16 @@ def test_pipe():
             print("✓ Attempted to load .env from current directory (with override)")
         
         # Verify API keys are loaded
-        groq_key = os.getenv("GROQ_API_KEY", "")
-        groq_news_key = os.getenv("GROQ_API_KEY_NEWS", "")
+        deepseek_key = os.getenv("DEEPSEEK_API_KEY", "")
         brave_key = os.getenv("BRAVE_SEARCH_API_KEY", "")
         
         print(f"✓ API keys status:")
-        print(f"  - GROQ_API_KEY: {'✓ loaded' if groq_key else '✗ missing'} (length: {len(groq_key)})")
-        if groq_key:
-            # Check for whitespace issues
-            if groq_key != groq_key.strip():
+        print(f"  - DEEPSEEK_API_KEY: {'✓ loaded' if deepseek_key else '✗ missing'} (length: {len(deepseek_key)})")
+        if deepseek_key:
+            if deepseek_key != deepseek_key.strip():
                 print(f"    ⚠ WARNING: Key has leading/trailing whitespace!")
-                print(f"    Original length: {len(groq_key)}, Stripped length: {len(groq_key.strip())}")
-            # Show first and last 4 characters for verification
-            print(f"    Preview: {groq_key[:8]}...{groq_key[-8:]}")
-        
-        print(f"  - GROQ_API_KEY_NEWS: {'✓ loaded' if groq_news_key else '⚠ using main key'} (length: {len(groq_news_key)})")
+                print(f"    Original length: {len(deepseek_key)}, Stripped length: {len(deepseek_key.strip())}")
+            print(f"    Preview: {deepseek_key[:8]}...{deepseek_key[-8:]}")
         print(f"  - BRAVE_SEARCH_API_KEY: {'✓ loaded' if brave_key else '✗ missing'} (length: {len(brave_key)})")
         print()
         

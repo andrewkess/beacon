@@ -19,12 +19,9 @@ from fake_useragent import UserAgent
 import random
 import time
 import traceback
-from langchain_groq import ChatGroq
-from langchain_core.messages import SystemMessage, HumanMessage
-import glob
 from pydantic import BaseModel, Field
 import asyncio
-import groq
+from openai import AsyncOpenAI
 import instructor
 
 # Import standardized functions from RULAC_tools
@@ -44,23 +41,25 @@ tool_specific_values = {
     "BRAVE_SEARCH_NEWS_API_BASE_URL": "https://api.search.brave.com/res/v1/news/search",
     "BRAVE_SEARCH_API_KEY": os.getenv("BRAVE_SEARCH_API_KEY", ""),
     "PAGE_CONTENT_WORDS_LIMIT": 4000,
-    # Use dedicated news key if available, otherwise fall back to main Groq key
-    "GROQ_API_KEY": os.getenv("GROQ_API_KEY_NEWS", os.getenv("GROQ_API_KEY", "")),
+    "DEEPSEEK_API_KEY": os.getenv("DEEPSEEK_API_KEY", ""),
 }
 
-def set_api_keys(groq_api_key: str = None, brave_api_key: str = None):
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_NEWS_MODEL = "deepseek-flash"
+
+def set_api_keys(deepseek_api_key: str = None, brave_api_key: str = None):
     """
     Set API keys dynamically from the pipeline's Valves system.
     This allows the pipeline to pass API keys configured in OpenWebUI without hardcoding them.
     
     Args:
-        groq_api_key: API key for Groq (can be dedicated news key or main key)
+        deepseek_api_key: API key for DeepSeek article summarization
         brave_api_key: API key for Brave Search
     """
     global COMMON_HEADERS
     
-    if groq_api_key:
-        tool_specific_values["GROQ_API_KEY"] = groq_api_key
+    if deepseek_api_key:
+        tool_specific_values["DEEPSEEK_API_KEY"] = deepseek_api_key
     if brave_api_key:
         tool_specific_values["BRAVE_SEARCH_API_KEY"] = brave_api_key
         # IMPORTANT: Update COMMON_HEADERS with the new API key
@@ -1242,14 +1241,6 @@ async def get_latest_news_from_source(
             if logger.isEnabledFor(logging.DEBUG):
                 logger.debug(f"Processing {len(search_results)} search results")
             
-            # Initialize Groq LLM for article summarization
-            groq_api_key = tool_specific_values["GROQ_API_KEY"]
-            chat = ChatGroq(
-                groq_api_key=groq_api_key,
-                model="openai/gpt-oss-120b",
-                temperature=0,
-            )
-            
             # Get URLs from results
             urls = [r["link"] for r in search_results]
             
@@ -1281,7 +1272,6 @@ async def get_latest_news_from_source(
                         "publication_date": publication_date,
                         "content": article_text,
                         "task": summarize_individual_article(
-                            chat=chat,
                             title=title,
                             date=publication_date,
                             content=article_text,
@@ -1959,7 +1949,6 @@ async def get_combined_news(search_query: str) -> RULAC_TOOL_RESULT:
         )
 
 async def summarize_individual_article(
-    chat: ChatGroq,
     title: str,
     date: str,
     content: str,
@@ -1967,10 +1956,9 @@ async def summarize_individual_article(
     url: str
 ) -> Optional[ArticleSummary]:
     """
-    Summarize an individual article using Groq API with instructor for validation.
+    Summarize an individual article using DeepSeek with instructor for validation.
     
     Args:
-        chat: Initialized ChatGroq instance
         title: Article title
         date: Publication date
         content: Article content
@@ -1992,9 +1980,12 @@ async def summarize_individual_article(
             date: str = Field(..., description="The publication date of the article")
             summary: str = Field(..., description="A concise, factual summary of the article contents with essential details, figures, and key quotes. Should be 3+ paragraphs.")
         
-        # Initialize Groq client with instructor
-        groq_client = groq.AsyncGroq(api_key=tool_specific_values["GROQ_API_KEY"])
-        client = instructor.from_groq(groq_client)
+        # Thinking is disabled so the JSON summary is returned in content.
+        deepseek_client = AsyncOpenAI(
+            api_key=tool_specific_values["DEEPSEEK_API_KEY"],
+            base_url=DEEPSEEK_BASE_URL,
+        )
+        client = instructor.from_openai(deepseek_client)
         
         # Create system prompt for article summarization
         system_prompt = f"""
@@ -2015,12 +2006,13 @@ You should return json according to the following schema, including all fields:
         # Make API call using instructor for automatic parsing and validation
         try:
             validated_response = await client.chat.completions.create(
-                model="openai/gpt-oss-120b",
+                model=DEEPSEEK_NEWS_MODEL,
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}
                 ],
                 temperature=0,
+                extra_body={"thinking": {"type": "disabled"}},
                 response_model=ArticleSummarySchema,
                 max_retries=2  # Retry if it fails
             )
@@ -2093,17 +2085,17 @@ if __name__ == "__main__":
             print("✓ Attempted to load .env from current directory (with override)")
         
         # Update API keys with loaded environment variables
-        groq_key = os.getenv("GROQ_API_KEY_NEWS") or os.getenv("GROQ_API_KEY", "")
+        deepseek_key = os.getenv("DEEPSEEK_API_KEY", "")
         brave_key = os.getenv("BRAVE_SEARCH_API_KEY", "")
         
-        if groq_key and brave_key:
-            set_api_keys(groq_api_key=groq_key, brave_api_key=brave_key)
+        if deepseek_key and brave_key:
+            set_api_keys(deepseek_api_key=deepseek_key, brave_api_key=brave_key)
             print(f"✓ API keys loaded successfully")
-            print(f"  - Groq key length: {len(groq_key)}")
+            print(f"  - DeepSeek key length: {len(deepseek_key)}")
             print(f"  - Brave key length: {len(brave_key)}")
         else:
-            if not groq_key:
-                print("⚠ Warning: GROQ_API_KEY not found in environment")
+            if not deepseek_key:
+                print("⚠ Warning: DEEPSEEK_API_KEY not found in environment")
             if not brave_key:
                 print("⚠ Warning: BRAVE_SEARCH_API_KEY not found in environment")
             
