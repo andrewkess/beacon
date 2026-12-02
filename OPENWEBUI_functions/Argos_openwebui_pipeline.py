@@ -102,7 +102,7 @@ from typing import AsyncGenerator
 import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from urllib.parse import urlparse, urljoin
+from urllib.parse import urlparse, urljoin, urlunparse
 import time
 import instructor
 
@@ -498,6 +498,40 @@ JSON format: {{"follow_ups": ["Question 1?", "Question 2?", "Question 3?"]}}
         ]})
 
 # // PIPELINE //
+
+def canonical_source_url(url: str) -> str:
+    """Collapse cosmetic URL differences so one page is one source.
+
+    OpenWebUI shows one source per metadata source id. www, http, and a
+    trailing slash otherwise look like extra sources in the status count.
+    """
+    raw = (url or "").strip()
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return raw
+
+    host = parsed.netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if ":" in host:
+        hostname, port = host.rsplit(":", 1)
+        if port in ("80", "443"):
+            host = hostname
+        else:
+            host = f"{hostname}:{port}"
+
+    path = parsed.path.rstrip("/")
+    return urlunparse(("https", host, path, "", parsed.query, ""))
+
+
+def citation_identity(url: str, title: str) -> str:
+    """Identity used both for dedupe and for the source id OpenWebUI displays."""
+    canonical = canonical_source_url(url)
+    # Every Brave summary shares one URL. The query title keeps each search separate.
+    if canonical == "https://search.brave.com":
+        return f"{canonical}#{title or 'Brave Search'}"
+    return canonical
+
 
 class Pipe:
 
@@ -1774,15 +1808,18 @@ Return only valid JSON without any other text. Be concise.
                                     citation_url = citation.get("url", "")
                                     citation_title = citation.get("title", "Source")
                                     formatted_content = citation.get("formatted_content", "")
-                                    
-                                    # Only emit new citations to avoid duplicates, unless it's a Brave search result
-                                    should_emit_citation = citation_url and (
-                                        citation_url == "https://search.brave.com" or 
-                                        citation_url not in self.global_unique_citations_retreived
-                                    )
-                                    
-                                    if should_emit_citation:
-                                        # Create citation event for UI
+                                    identity = citation_identity(citation_url, citation_title)
+
+                                    # Record the identity before the await so parallel tools cannot emit the same page twice.
+                                    if identity and identity not in self.global_unique_citations_retreived:
+                                        self.global_unique_citations_retreived.add(identity)
+                                        canonical_url = canonical_source_url(citation_url)
+                                        is_brave_summary = canonical_url == "https://search.brave.com"
+                                        emit_url = citation_url if is_brave_summary else canonical_url
+                                        # OpenWebUI groups the Sources list by metadata.source.
+                                        # A page URL keeps distinct articles visible. A shared title would merge them.
+                                        # Brave summaries share one URL, so the query title keeps each search visible.
+                                        # external=True keeps the shortened name instead of replacing it with that id.
                                         citation_event = {
                                             "type": "citation",
                                             "data": {
@@ -1790,30 +1827,19 @@ Return only valid JSON without any other text. Be concise.
                                                 "metadata": [
                                                     {
                                                         "date_accessed": datetime.now().isoformat(),
-                                                        "source": citation_title,
+                                                        "source": citation_title if is_brave_summary else canonical_url,
+                                                        "external": True,
                                                     }
                                                 ],
                                                 "source": {
-                                                    "name": citation_url.replace('http://www.', '').replace('https://www.', '').replace('http://', '').replace('https://', ''), 
-                                                    "url": citation_url
+                                                    "name": emit_url.replace("http://www.", "").replace("https://www.", "").replace("http://", "").replace("https://", ""),
+                                                    "url": emit_url
                                                 },
                                             }
                                         }
 
-                                        # Emit citation event to UI
                                         await self.emit_event(citation_event)
-                                        # logger.info(f"Emitted citation event: {citation_event}")
-                                        # Track citation count
                                         self.global_citation_count += 1
-                                        # Track unique URLs, making Brave URLs unique for the set
-                                        if should_emit_citation:
-                                            if citation_url == "https://search.brave.com":
-                                                # Append count to make Brave URL unique in the set
-                                                unique_brave_url = f"{citation_url}#{self.global_citation_count}" 
-                                                self.global_unique_citations_retreived.add(unique_brave_url)
-                                            elif citation_url not in self.global_unique_citations_retreived:
-                                                # Add other URLs only if they are new
-                                                self.global_unique_citations_retreived.add(citation_url)
                         
                         # Return formatted output
                         return {
