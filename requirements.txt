@@ -4,7 +4,7 @@
 
 # LangChain ecosystem - ALREADY IN OPENWEBUI CONTAINER:
 langchain==1.2.0
-langchain-core>=1.5.0  # 1.5.0+ exports model_json_schema helper needed by tools/messages
+langchain-core>=1.7.5  # 1.7.5+ provides ModelRefusalError imported by current LangChain integrations
 langchain-mistralai==1.1.1  # Actually IS in container
 langchain-community>=0.3.10
 langgraph==1.0.5
@@ -19,7 +19,7 @@ groq==0.37.1
 pydantic==2.12.5
 requests==2.32.5
 openai==2.14.0
-mistralai==1.10.0
+mistralai==1.9.11
 instructor==1.13.0
 rich==13.9.4
 beautifulsoup4==4.12.3
@@ -37,11 +37,10 @@ PySocks
 neo4j==5.28.2
 neo4j-graphrag==1.11.0
 
-# OpenTelemetry packages (compatible with mistralai requirements)
-# These may help reduce Docker log warnings but are optional
-opentelemetry-api>=1.38.0,<2.0.0
-opentelemetry-sdk>=1.38.0,<2.0.0
-opentelemetry-semantic-conventions>=0.59b0,<0.60
+# Keep the OpenWebUI image's OpenTelemetry release. mistralai 1.10.0 pulls 1.38 and breaks Chroma.
+opentelemetry-api==1.42.1
+opentelemetry-sdk==1.42.1
+opentelemetry-semantic-conventions==0.63b1
 
 # Supporting packages for local development
 asyncio==4.0.0

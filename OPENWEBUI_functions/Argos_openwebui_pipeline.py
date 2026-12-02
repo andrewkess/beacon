@@ -3,8 +3,34 @@ id: argosdefaultmodel
 name: Argos
 type: pipe
 description: Argos is an AI assistant specialized in armed conflict analysis, human rights and international humanitarian law.
-requirements: coloredlogs==15.0.1, aiolimiter, instructor, rich, openai, mistralai==1.10.0, beautifulsoup4==4.12.3, langchain-core>=1.5.0, langchain-mistralai==1.1.1, langchain-groq==1.1.1, langchain-neo4j==0.6.0, langchain-ollama==1.0.1, neo4j==5.28.2, neo4j-graphrag==1.11.0
+requirements: coloredlogs==15.0.1, aiolimiter==1.2.1, instructor==1.13.0, rich==13.9.4, openai==2.29.0, mistralai==1.9.11, beautifulsoup4==4.12.3, langchain-core>=1.7.5, langchain-mistralai==1.1.1, langchain-groq==1.1.1, langchain-neo4j==0.6.0, langchain-ollama==1.0.1, neo4j==5.28.2, neo4j-graphrag==1.11.0, opentelemetry-api==1.42.1, opentelemetry-sdk==1.42.1, opentelemetry-exporter-otlp-proto-grpc==1.42.1, opentelemetry-exporter-otlp-proto-common==1.42.1, opentelemetry-exporter-otlp-proto-http==1.42.1, opentelemetry-proto==1.42.1, opentelemetry-semantic-conventions==0.63b1
 """
+# OpenWebUI imports langchain-core before pip upgrades it in the same process.
+# Newer parser modules then import ModelRefusalError from the already-loaded module.
+import langchain_core.exceptions as _langchain_exceptions
+
+if not hasattr(_langchain_exceptions, "ModelRefusalError"):
+    class ModelRefusalError(getattr(_langchain_exceptions, "ModelError", Exception)):
+        """Stand-in for the class added in langchain-core 1.7.5."""
+
+        def __init__(self, message="Model refused to produce the requested output", *, raw_message=None):
+            self.raw_message = raw_message
+            super().__init__(message)
+
+        @classmethod
+        def from_refusal(cls, refusal, *, raw_message):
+            message = "Model refused to produce the requested output"
+            extras = refusal.get("extras", {}) if isinstance(refusal, dict) else {}
+            category = extras.get("category")
+            if category:
+                message += f" (category={category!r})"
+            text = refusal.get("refusal") if isinstance(refusal, dict) else None
+            if text:
+                message += f": {text}"
+            return cls(message, raw_message=raw_message)
+
+    _langchain_exceptions.ModelRefusalError = ModelRefusalError
+
 from typing import AsyncGenerator
 from typing import Any, Awaitable, Callable
 from langchain_groq import ChatGroq
