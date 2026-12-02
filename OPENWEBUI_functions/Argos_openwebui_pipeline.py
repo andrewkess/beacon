@@ -641,7 +641,7 @@ class Pipe:
             self.mock_event_emitter = self.create_mock_event_emitter()
         
         # // Initialize LLM configurations (clients will be initialized lazily when needed) //
-        self.tool_model_name = DEEPSEEK_MAIN_MODEL
+        self.tool_model_name = DEEPSEEK_FAST_MODEL
         self.tool_temperature = 0.6
         
         # Initialize clients as None - they'll be created when first needed
@@ -1331,7 +1331,7 @@ Examples of proper tool calls:
 Return only valid JSON without any other text. Be concise.
 """
 
-        # Create messages for the API call. Tool selection is JSON, so thinking is disabled.
+        # Create messages for the API call. Thinking stays on; the JSON answer comes back in content.
         structured_messages = [
             {"role": "user", "content": prompt_content}
         ]
@@ -1373,7 +1373,9 @@ Return only valid JSON without any other text. Be concise.
                                 model=model_name,
                                 messages=structured_messages,
                                 temperature=self.tool_temperature,
-                                extra_body={"thinking": {"type": "disabled"}},
+                                max_tokens=8192,
+                                reasoning_effort="high",
+                                extra_body={"thinking": {"type": "enabled"}},
                                 response_format={"type": "json_object"}
                             )
                             
@@ -2112,7 +2114,7 @@ Return only valid JSON without any other text. Be concise.
             last_user_message = "Please provide information about the current international conflicts."
         
         # STEP 3: Choose the correct prompt template based on the model
-        model_name = DEEPSEEK_MAIN_MODEL
+        model_name = DEEPSEEK_FAST_MODEL
 
 
         
@@ -2193,6 +2195,8 @@ Return only valid JSON without any other text. Be concise.
                     max_tokens=4096,
                     top_p=0.95,
                     stream=True,
+                    reasoning_effort="high",
+                    extra_body={"thinking": {"type": "enabled"}},
                 )
                 
                 # Process streaming chunks and yield to caller
@@ -2273,7 +2277,10 @@ Return only valid JSON without any other text. Be concise.
                                 model=alt_model,
                                 messages=final_messages,
                                 temperature=0.2,
-                                stream=True
+                                max_tokens=4096,
+                                stream=True,
+                                reasoning_effort="high",
+                                extra_body={"thinking": {"type": "enabled"}},
                             )
                             
                             for chunk in alt_completion:
