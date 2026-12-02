@@ -31,6 +31,29 @@ if not hasattr(_langchain_exceptions, "ModelRefusalError"):
 
     _langchain_exceptions.ModelRefusalError = ModelRefusalError
 
+# The image's callback manager (langchain-core 1.4.8) is already imported, and it
+# loads _get_tracer_project the first time a tool runs. Requirements install
+# langchain-core>=1.7, which replaced that helper with _get_tracer_kwargs.
+import langchain_core.tracers.context as _tracer_context
+
+if not hasattr(_tracer_context, "_get_tracer_project"):
+
+    def _get_tracer_project() -> str:
+        """Restore the helper removed in langchain-core 1.7."""
+        from langsmith import utils as _ls_utils
+
+        project_name = None
+        if hasattr(_tracer_context, "_get_tracer_kwargs"):
+            project_name = _tracer_context._get_tracer_kwargs().get("project_name")
+        if not project_name:
+            try:
+                project_name = _ls_utils.get_tracer_project()
+            except Exception:
+                project_name = None
+        return project_name or "default"
+
+    _tracer_context._get_tracer_project = _get_tracer_project
+
 from typing import AsyncGenerator
 from typing import Any, Awaitable, Callable
 from langchain_groq import ChatGroq
